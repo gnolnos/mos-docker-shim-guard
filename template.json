@@ -1,0 +1,14 @@
+{
+  "name": "docker-shim-guard",
+  "displayName": "Docker Shim Patch Guard",
+  "description": "Keeps a known-broken docker-shim (hardcoded br0, awk field 5) patched across reboots and plugin reinstalls. Patch for bridge+VLAN layouts where the LAN bridge is br0.100/br1 and macvlan containers cannot reach their host.",
+  "version": "0.1.0",
+  "tag": "0.1.0",
+  "repository": "https://github.com/gnolnos/mos-docker-shim-guard",
+  "driver": false,
+  "settings": false,
+  "icon": "https://raw.githubusercontent.com/ich777/mos-templates/master/images/router-network.png",
+  "author": "gnolnos",
+  "homepage": "https://github.com/gnolnos/mos-docker-shim-guard",
+  "support": "https://github.com/gnolnos/mos-docker-shim-guard/issues"
+}

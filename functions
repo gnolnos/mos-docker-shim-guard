@@ -1,0 +1,95 @@
+#!/bin/bash
+# docker-shim-guard — MOS plugin that keeps a KNOWN-BROKEN docker-shim patched.
+#
+# Why: /boot/optional/plugins/docker-shim/<ver>/functions is the file MOS sources
+# at every boot, and a plugin reinstall/update silently restores the stock copy.
+# The stock 0.0.2 hardcodes br0 and parses `ip route` with awk '{print $5}', so
+# on a bridge+VLAN layout (br0.100) the shim is never created and macvlan
+# containers cannot reach their host.
+#
+# This plugin runs AFTER docker-shim (alphabetical autostart order), checks the
+# installed file, and only overwrites it when it recognises a broken build.
+# An unknown/newer upstream file is left untouched on purpose: pinning our code
+# over a real upstream fix would be worse than the bug.
+#
+# Upstream PRs: https://github.com/ich777/mos-docker-shim/pull/1
+
+GUARD_VERSION="0.1.0"
+GUARD_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+VENDORED="$GUARD_DIR/patch/docker-shim-functions.sh"
+
+# md5 of upstream 0.0.2 as shipped in the .deb (hardcoded br0, awk field 5)
+KNOWN_BAD_MD5="72cc9fa16e85649c51615be26ffbbc4c"
+
+log() { logger -t "docker-shim-guard" "$*" 2>/dev/null; echo "docker-shim-guard: $*"; }
+
+shim_dir() {
+  ls -d /boot/optional/plugins/docker-shim/*/ 2>/dev/null \
+    | grep -E '/[0-9]+\.[0-9]+\.[0-9]+/?$' | sort -V | tail -1 | sed 's:/$::'
+}
+
+# 0 = needs the patch, 1 = fine/unknown
+needs_patch() {
+  local f=$1 md5
+  md5=$(md5sum "$f" 2>/dev/null | awk '{print $1}')
+  [ -n "$md5" ] || return 1
+  [ "$md5" = "$(md5sum "$VENDORED" 2>/dev/null | awk '{print $1}')" ] && return 1
+  # every patched build defines shim_ensure; a real upstream fix will too
+  grep -q '^shim_ensure()' "$f" 2>/dev/null && return 1
+  [ "$md5" = "$KNOWN_BAD_MD5" ] && return 0
+  # unknown build: patch only when it carries the stock hardcoded br0, which is
+  # the bug itself. Anything else is treated as a newer upstream attempt.
+  grep -qE 'interface_name="?br0"?|INTERFACE=br0' "$f" 2>/dev/null && return 0
+  return 1
+}
+
+guard_apply() {
+  local d tgt ts
+  d=$(shim_dir)
+  if [ -z "$d" ] || [ ! -f "$d/functions" ]; then
+    log "docker-shim plugin not installed — nothing to guard"
+    return 0
+  fi
+  [ -f "$VENDORED" ] || { log "vendored functions missing at $VENDORED"; return 1; }
+  tgt="$d/functions"
+
+  if ! needs_patch "$tgt"; then
+    log "installed functions already patched (md5 $(md5sum "$tgt" | cut -c1-12)) — nothing to do"
+  else
+    ts=$(date +%Y%m%d-%H%M%S)
+    if cp -a "$tgt" "$tgt.guard-bak-$ts"; then
+      log "backup -> functions.guard-bak-$ts"
+    else
+      log "backup FAILED, refusing to overwrite"
+      return 1
+    fi
+    if cp "$VENDORED" "$tgt" && chmod +x "$tgt"; then
+      log "patched functions -> md5 $(md5sum "$tgt" | cut -c1-12)"
+    else
+      log "overwrite FAILED — restoring backup"
+      cp -a "$tgt.guard-bak-$ts" "$tgt"
+      return 1
+    fi
+  fi
+
+  # Re-run the patched lifecycle so the shim and its cron entry exist now.
+  ( . "$tgt" >/dev/null 2>&1; type shim_ensure >/dev/null 2>&1 && shim_ensure ) \
+    || log "shim_ensure failed after patching"
+  return 0
+}
+
+mos_start() {
+  guard_apply
+}
+
+mos_start_after_services() {
+  guard_apply
+}
+
+install() {
+  guard_apply
+}
+
+uninstall() {
+  log "uninstall: leaving the installed docker-shim functions in place"
+}
